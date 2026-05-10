@@ -1,0 +1,677 @@
+<!DOCTYPE html>
+<html lang="es">
+
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Simulador Red 5G — OFDMA / CDMA</title>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/react/18.2.0/umd/react.development.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/react-dom/18.2.0/umd/react-dom.development.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/babel-standalone/7.23.2/babel.min.js"></script>
+  <style>
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+
+    body {
+      background: #060b14;
+      overflow-x: hidden;
+    }
+
+    input[type=range] {
+      width: 100%;
+      cursor: pointer;
+    }
+
+    input[type=range].noise {
+      accent-color: #ef4444;
+    }
+
+    input[type=range].devices {
+      accent-color: #9c27b0;
+    }
+
+    ::-webkit-scrollbar {
+      width: 6px;
+    }
+
+    ::-webkit-scrollbar-track {
+      background: #0a0f1a;
+    }
+
+    ::-webkit-scrollbar-thumb {
+      background: #1e3a5f;
+      border-radius: 3px;
+    }
+
+    @keyframes pulse-green {
+
+      0%,
+      100% {
+        box-shadow: 0 0 0 0 #4caf5044
+      }
+
+      50% {
+        box-shadow: 0 0 0 6px #4caf5022
+      }
+    }
+
+    @keyframes pulse-purple {
+
+      0%,
+      100% {
+        box-shadow: 0 0 0 0 #9c27b044
+      }
+
+      50% {
+        box-shadow: 0 0 0 6px #9c27b022
+      }
+    }
+
+    @keyframes badge-pop {
+      0% {
+        transform: scale(0.7);
+        opacity: 0
+      }
+
+      60% {
+        transform: scale(1.15)
+      }
+
+      100% {
+        transform: scale(1);
+        opacity: 1
+      }
+    }
+  </style>
+</head>
+
+<body>
+  <div id="root"></div>
+  <script type="text/babel">
+    const { useState, useEffect, useRef, useCallback } = React;
+
+    // Los 7 dispositivos finales en orden
+    const DEVICE_IDS = ["phone1", "phone2", "iot1", "phone3", "phone4", "iot2", "phone5"];
+
+    const NODES = [
+      { id: "cloud", label: "Backbone\nCloud", type: "cloud", x: 500, y: 65, icon: "☁️" },
+      { id: "core", label: "5G Core\nServer", type: "server", x: 500, y: 185, icon: "🖥️" },
+      { id: "tower1", label: "Torre 1\n(Sector A)", type: "tower", x: 220, y: 340, icon: "📡" },
+      { id: "tower2", label: "Torre 2\n(Sector B)", type: "tower", x: 500, y: 340, icon: "📡" },
+      { id: "tower3", label: "Torre 3\n(Sector C)", type: "tower", x: 780, y: 340, icon: "📡" },
+      { id: "phone1", label: "Smartphone\nUsuario 1", type: "phone", x: 110, y: 490, icon: "📱" },
+      { id: "phone2", label: "Smartphone\nUsuario 2", type: "phone", x: 240, y: 490, icon: "📱" },
+      { id: "iot1", label: "IoT\nSensor", type: "iot", x: 390, y: 490, icon: "🔌" },
+      { id: "phone3", label: "Smartphone\n4K Video", type: "phone", x: 500, y: 490, icon: "📱" },
+      { id: "phone4", label: "Smartphone\nUsuario 4", type: "phone", x: 620, y: 490, icon: "📱" },
+      { id: "iot2", label: "IoT\nCámara", type: "iot", x: 760, y: 490, icon: "📷" },
+      { id: "phone5", label: "Smartphone\nUsuario 5", type: "phone", x: 880, y: 490, icon: "📱" },
+    ];
+
+    // Cada link incluye el id del dispositivo destino para poder filtrarlo
+    const LINKS = [
+      { from: "cloud", to: "core", label: "Fibra 10Gbps", robust: true, device: null },
+      { from: "core", to: "tower1", label: "Backhaul", robust: true, device: null },
+      { from: "core", to: "tower2", label: "Backhaul", robust: true, device: null },
+      { from: "core", to: "tower3", label: "Backhaul", robust: true, device: null },
+      { from: "tower1", to: "phone1", label: "VLAN10", robust: false, device: "phone1" },
+      { from: "tower1", to: "phone2", label: "VLAN20", robust: false, device: "phone2" },
+      { from: "tower2", to: "iot1", label: "VLAN20", robust: false, device: "iot1" },
+      { from: "tower2", to: "phone3", label: "VLAN10", robust: false, device: "phone3" },
+      { from: "tower2", to: "phone4", label: "VLAN20", robust: false, device: "phone4" },
+      { from: "tower3", to: "iot2", label: "VLAN20", robust: false, device: "iot2" },
+      { from: "tower3", to: "phone5", label: "VLAN10", robust: false, device: "phone5" },
+    ];
+
+    const NODE_COLORS = {
+      cloud: { bg: "#1e3a5f", border: "#4a90d9", glow: "#4a90d966" },
+      server: { bg: "#1a4a2e", border: "#4caf50", glow: "#4caf5066" },
+      tower: { bg: "#3d1f5f", border: "#9c27b0", glow: "#9c27b066" },
+      phone: { bg: "#1f3a4a", border: "#00bcd4", glow: "#00bcd466" },
+      iot: { bg: "#4a2a1a", border: "#ff9800", glow: "#ff980066" },
+    };
+
+    const VLAN_COLORS = {
+      "VLAN10": "#ff6b35",
+      "VLAN20": "#00d4aa",
+      "Backhaul": "#9c27b0",
+      "Fibra 10Gbps": "#4a90d9",
+    };
+
+    const NODE_INFO = {
+      server: ["IP: 10.0.0.1/24", "VLAN 10 → 10.10.0.0/24 (Streaming)", "VLAN 20 → 10.20.0.0/24 (IoT)", "Protocolo: 5G NR Rel-17", "Scheduler: OFDMA adaptativo"],
+      tower: ["Ancho de banda: 20 MHz", "Subportadoras: 1200 (SCS 15kHz)", "Prefijo Cíclico: 4.69 μs", "Reutilización frecuencia: 1:1", "Backhaul: Fibra 1 Gbps"],
+      phone: ["Asociado a torre más cercana", "Modulación: 256-QAM", "MIMO: 4×4", "Resource Blocks asignados: 50"],
+      iot: ["VLAN 20 (baja latencia)", "RB asignados: 6 (mínimo)", "Modulación: BPSK", "Modo: NB-IoT"],
+      cloud: ["Backbone IP/MPLS", "Capacidad: 10 Gbps", "Redundancia: activo-activo", "QoS: DiffServ habilitado"],
+    };
+
+    function getNodePos(id) { return NODES.find(n => n.id === id); }
+
+    function noisyPath(x1, y1, x2, y2, noiseLevel, seed, t) {
+      if (noiseLevel < 0.05) return `M${x1},${y1} L${x2},${y2}`;
+      const steps = 10, dx = x2 - x1, dy = y2 - y1, len = Math.hypot(dx, dy) || 1;
+      const px = -dy / len, py = dx / len;
+      let d = `M${x1},${y1}`;
+      for (let i = 1; i < steps; i++) {
+        const frac = i / steps;
+        const jitter = Math.sin(seed * 13.7 + i * 2.9 + t * 0.04) * noiseLevel * 20;
+        d += ` L${x1 + dx * frac + px * jitter},${y1 + dy * frac + py * jitter}`;
+      }
+      return d + ` L${x2},${y2}`;
+    }
+
+    function Packet({ from, to, color, progress, dropped, noiseLevel, cyclicPrefix }) {
+      const fn = getNodePos(from), tn = getNodePos(to);
+      if (!fn || !tn || dropped) return null;
+      const jx = !cyclicPrefix ? (Math.random() - .5) * noiseLevel * 6 : 0;
+      const jy = !cyclicPrefix ? (Math.random() - .5) * noiseLevel * 6 : 0;
+      const x = fn.x + (tn.x - fn.x) * progress + jx;
+      const y = fn.y + (tn.y - fn.y) * progress + jy;
+      return (
+        <g>
+          <circle cx={x} cy={y} r={5} fill={color} opacity={0.9} />
+          {noiseLevel > 0.45 && !cyclicPrefix && (
+            <circle cx={x} cy={y} r={9} fill="none" stroke="#ef444488" strokeWidth={1}>
+              <animate attributeName="r" values="5;14;5" dur="0.5s" repeatCount="indefinite" />
+              <animate attributeName="opacity" values="0.7;0;0.7" dur="0.5s" repeatCount="indefinite" />
+            </circle>
+          )}
+        </g>
+      );
+    }
+
+    function SNRWave({ noiseLevel, cyclicPrefix }) {
+      const canvasRef = useRef(), frameRef = useRef(), tRef = useRef(0);
+      useEffect(() => {
+        const canvas = canvasRef.current; if (!canvas) return;
+        const ctx = canvas.getContext("2d");
+        const W = canvas.width, H = canvas.height, mid = H / 2;
+        const en = cyclicPrefix ? noiseLevel * 0.25 : noiseLevel;
+        const draw = () => {
+          tRef.current += 0.07;
+          ctx.clearRect(0, 0, W, H);
+          ctx.strokeStyle = "#1e2a3a"; ctx.lineWidth = 1;
+          ctx.beginPath(); ctx.moveTo(0, mid); ctx.lineTo(W, mid); ctx.stroke();
+          ctx.strokeStyle = "#4caf50"; ctx.lineWidth = 1.5; ctx.beginPath();
+          for (let x = 0; x < W; x++) { const y = mid + Math.sin((x / W) * Math.PI * 5 + tRef.current) * 16; x === 0 ? ctx.moveTo(x, y) : ctx.lineTo(x, y); }
+          ctx.stroke();
+          ctx.strokeStyle = "#ef4444"; ctx.lineWidth = 1; ctx.globalAlpha = 0.7; ctx.beginPath();
+          for (let x = 0; x < W; x++) {
+            const y = mid + Math.sin((x / W) * Math.PI * 5 + tRef.current) * 16 + (Math.random() - .5) * en * 48;
+            x === 0 ? ctx.moveTo(x, y) : ctx.lineTo(x, y);
+          }
+          ctx.stroke(); ctx.globalAlpha = 1;
+          frameRef.current = requestAnimationFrame(draw);
+        };
+        frameRef.current = requestAnimationFrame(draw);
+        return () => cancelAnimationFrame(frameRef.current);
+      }, [noiseLevel, cyclicPrefix]);
+      const snrDb = Math.round(Math.max(2, 30 - (cyclicPrefix ? noiseLevel * 0.3 : noiseLevel) * 28));
+      return (
+        <div style={{ background: "#060b10", border: "1px solid #1e2a3a", borderRadius: 6, padding: 8, marginTop: 10 }}>
+          <div style={{ display: "flex", justifyContent: "space-between", marginBottom: 4 }}>
+            <span style={{ fontSize: 10, color: "#64748b", fontFamily: "monospace" }}>FORMA DE ONDA — SNR</span>
+            <span style={{ fontSize: 11, fontWeight: "bold", color: snrDb > 20 ? "#4caf50" : snrDb > 10 ? "#ff9800" : "#ef4444" }}>{snrDb} dB</span>
+          </div>
+          <canvas ref={canvasRef} width={230} height={72} style={{ display: "block", width: "100%" }} />
+          <div style={{ display: "flex", gap: 12, marginTop: 5 }}>
+            <div style={{ display: "flex", alignItems: "center", gap: 4, fontSize: 9, color: "#4caf50" }}><div style={{ width: 14, height: 2, background: "#4caf50" }} /> Señal</div>
+            <div style={{ display: "flex", alignItems: "center", gap: 4, fontSize: 9, color: "#ef4444" }}><div style={{ width: 14, height: 2, background: "#ef4444" }} /> Ruido</div>
+          </div>
+        </div>
+      );
+    }
+
+    function OFDMAGrid({ noiseLevel, cyclicPrefix }) {
+      const subcarriers = 12, timeSlots = 7;
+      const colors = ["#ff6b35", "#00d4aa", "#9c27b0", "#4a90d9", "#ff9800"];
+      const assignments = Array.from({ length: subcarriers }, (_, sc) => Array.from({ length: timeSlots }, (_, ts) => Math.floor((sc * 7 + ts * 3) % 5)));
+      const [tick, setTick] = useState(0);
+      useEffect(() => { const id = setInterval(() => setTick(t => t + 1), 300); return () => clearInterval(id); }, []);
+      return (
+        <div style={{ background: "#07101e", border: "2px solid #9c27b0", borderRadius: 10, padding: 14 }}>
+          <div style={{ color: "#c084fc", fontSize: 11, fontFamily: "monospace", marginBottom: 8, display: "flex", alignItems: "center", gap: 6 }}>
+            <div style={{ width: 8, height: 8, borderRadius: "50%", background: "#9c27b0", boxShadow: "0 0 6px #9c27b0" }} />
+            OFDMA — Resource Blocks
+          </div>
+          <div style={{ display: "grid", gridTemplateColumns: `repeat(${timeSlots},1fr)`, gap: 2 }}>
+            {assignments.map((row, sc) => row.map((user, ts) => {
+              const corrupted = !cyclicPrefix && noiseLevel > 0.28 && Math.random() < noiseLevel * 0.55;
+              return (
+                <div key={`${sc}-${ts}`} style={{
+                  height: 13, borderRadius: 2,
+                  background: corrupted ? "#200808" : colors[user],
+                  opacity: corrupted ? 0.35 : 0.85,
+                  border: corrupted ? "1px solid #ef444455" : "none",
+                  transition: "background 0.25s",
+                }} title={corrupted ? `SC${sc}|T${ts}: ISI` : `SC${sc}|T${ts}→UE${user + 1}`} />
+              );
+            }))}
+          </div>
+          <div style={{ display: "flex", gap: 6, marginTop: 8, flexWrap: "wrap" }}>
+            {["UE1", "UE2", "UE3", "UE4", "UE5"].map((l, i) => (
+              <div key={i} style={{ display: "flex", alignItems: "center", gap: 3, fontSize: 9, color: "#94a3b8" }}>
+                <div style={{ width: 8, height: 8, borderRadius: 2, background: colors[i] }} />{l}
+              </div>
+            ))}
+          </div>
+          <div style={{ color: noiseLevel > 0.28 && !cyclicPrefix ? "#ef4444" : "#4caf50", fontSize: 10, marginTop: 7, fontFamily: "monospace", transition: "color 0.4s" }}>
+            {noiseLevel > 0.28 && !cyclicPrefix ? "⚠ ISI detectada — bloques corrompidos" : "✦ Ortogonalidad activa | Sin interferencia"}
+          </div>
+        </div>
+      );
+    }
+
+    function BigBtn({ label, sublabel, active, toggle, color, icon, animClass }) {
+      return (
+        <button onClick={toggle} style={{
+          background: active ? `${color}18` : "#0a0f1a",
+          border: `2px solid ${active ? color : "#1e2a3a"}`,
+          borderRadius: 8, padding: "10px 14px",
+          color: active ? color : "#475569", fontSize: 11,
+          cursor: "pointer", textAlign: "left",
+          display: "flex", alignItems: "center", gap: 10,
+          transition: "all 0.25s", width: "100%",
+          animation: active && animClass ? `${animClass} 2s infinite` : "none",
+          position: "relative", overflow: "hidden",
+        }}>
+          {active && <div style={{ position: "absolute", inset: 0, background: `linear-gradient(90deg,transparent,${color}12,transparent)`, pointerEvents: "none" }} />}
+          <div style={{
+            width: 12, height: 12, borderRadius: "50%", flexShrink: 0, background: active ? color : "#1e2a3a",
+            boxShadow: active ? `0 0 8px ${color},0 0 16px ${color}66` : "none", transition: "all 0.25s"
+          }} />
+          <div style={{ flex: 1 }}>
+            <div style={{ fontWeight: "bold", letterSpacing: .5 }}>{icon} {label}</div>
+            {sublabel && <div style={{ fontSize: 9, color: active ? `${color}aa` : "#334155", marginTop: 2 }}>{sublabel}</div>}
+          </div>
+          <div style={{
+            background: active ? color : "#1e2a3a", color: active ? "#000" : "#334155",
+            fontSize: 8, fontWeight: "bold", padding: "2px 6px", borderRadius: 4, letterSpacing: 1,
+            transition: "all 0.25s", animation: active ? "badge-pop 0.3s ease" : "none",
+          }}>{active ? "ACTIVO" : "OFF"}</div>
+        </button>
+      );
+    }
+
+    function SmallBtn({ label, active, toggle, color }) {
+      return (
+        <button onClick={toggle} style={{
+          background: active ? `${color}18` : "#0a0f1a",
+          border: `1px solid ${active ? color : "#1e2a3a"}`,
+          borderRadius: 6, padding: "7px 12px",
+          color: active ? color : "#475569", fontSize: 10,
+          cursor: "pointer", textAlign: "left",
+          display: "flex", alignItems: "center", gap: 8,
+          transition: "all 0.25s", width: "100%",
+        }}>
+          <div style={{
+            width: 8, height: 8, borderRadius: "50%", background: active ? color : "#1e2a3a",
+            boxShadow: active ? `0 0 5px ${color}` : "none", transition: "all 0.25s", flexShrink: 0
+          }} />
+          {label}
+          <span style={{ marginLeft: "auto", fontSize: 9, color: active ? color : "#334155", fontWeight: "bold" }}>{active ? "●" : "○"}</span>
+        </button>
+      );
+    }
+
+    function App() {
+      const [selectedNode, setSelectedNode] = useState(null);
+      const [packets, setPackets] = useState([]);
+      const [activeDevices, setActiveDevices] = useState(3);
+      const [showOFDMA, setShowOFDMA] = useState(false);
+      const [vlan10, setVlan10] = useState(true);
+      const [vlan20, setVlan20] = useState(true);
+      const [noiseLevel, setNoiseLevel] = useState(0);
+      const [cyclicPrefix, setCyclicPrefix] = useState(false);
+      const [dropped, setDropped] = useState(0);
+      const [stats, setStats] = useState({ latency: 12, throughput: 847 });
+      const [pathTick, setPathTick] = useState(0);
+
+      const animRef = useRef(), packetId = useRef(0), tickRef = useRef(0), nTick = useRef(0);
+
+      // Los dispositivos realmente activos según el slider
+      const activeDeviceIds = DEVICE_IDS.slice(0, activeDevices);
+
+      const noiseColor = noiseLevel < 0.3 ? "#4caf50" : noiseLevel < 0.6 ? "#ff9800" : "#ef4444";
+      const noiseLabel = noiseLevel === 0 ? "SIN RUIDO" : noiseLevel < 0.35 ? "BAJO" : noiseLevel < 0.65 ? "MEDIO" : "ALTO ⚠";
+      const snrDb = Math.round(Math.max(2, 30 - (cyclicPrefix ? noiseLevel * 0.3 : noiseLevel) * 28));
+
+      const spawnPacket = useCallback(() => {
+        // Filtrar links: solo los que van a dispositivos activos, y según VLAN activa
+        const active = LINKS.filter(l => {
+          // Links de infraestructura (backhaul, fibra) siempre activos
+          if (l.device === null) return true;
+          // Solo si el dispositivo destino está en los activos
+          if (!activeDeviceIds.includes(l.device)) return false;
+          // Filtro de VLAN
+          if (l.label === "VLAN10" && !vlan10) return false;
+          if (l.label === "VLAN20" && !vlan20) return false;
+          return true;
+        });
+        if (!active.length) return;
+        const link = active[Math.floor(Math.random() * active.length)];
+        const id = packetId.current++;
+        const dropChance = link.robust ? 0 : cyclicPrefix ? noiseLevel * 0.15 : noiseLevel * 0.55;
+        const isDropped = Math.random() < dropChance;
+        if (isDropped) setDropped(d => d + 1);
+        setPackets(prev => [...prev.slice(-40), {
+          id, from: link.from, to: link.to, color: VLAN_COLORS[link.label] || "#fff",
+          progress: 0, speed: 0.011 + Math.random() * 0.009,
+          dropped: isDropped, robust: link.robust,
+        }]);
+      }, [activeDeviceIds, vlan10, vlan20, noiseLevel, cyclicPrefix]);
+
+      useEffect(() => {
+        let last = performance.now();
+        const animate = now => {
+          const dt = (now - last) / 16; last = now;
+          tickRef.current += dt; nTick.current += dt;
+          if (tickRef.current > 6) { tickRef.current = 0; spawnPacket(); }
+          if (nTick.current > 5) { nTick.current = 0; setPathTick(t => t + 1); }
+          setPackets(prev => prev.map(p => ({ ...p, progress: p.progress + p.speed * dt })).filter(p => p.progress < 1));
+          const pen = cyclicPrefix ? noiseLevel * 0.35 : noiseLevel;
+          setStats(s => ({
+            latency: Math.max(8, Math.min(130, s.latency + (Math.random() - .5) * 2 + pen * 5)),
+            throughput: Math.max(80, Math.min(1200, s.throughput + (Math.random() - .5) * 40 - pen * 90)),
+          }));
+          animRef.current = requestAnimationFrame(animate);
+        };
+        animRef.current = requestAnimationFrame(animate);
+        return () => cancelAnimationFrame(animRef.current);
+      }, [spawnPacket, noiseLevel, cyclicPrefix]);
+
+      const selNode = selectedNode ? NODES.find(n => n.id === selectedNode) : null;
+
+      return (
+        <div style={{ minHeight: "100vh", background: "#060b14", fontFamily: "'Courier New',monospace", color: "#e2e8f0", display: "flex", flexDirection: "column" }}>
+
+          {/* HEADER */}
+          <div style={{ background: "linear-gradient(90deg,#0a1628,#0d1f3c,#0a1628)", borderBottom: "1px solid #1e3a5f", padding: "12px 24px", display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: 12 }}>
+            <div>
+              <div style={{ fontSize: 17, fontWeight: "bold", color: "#4a90d9", letterSpacing: 2 }}>◈ RED CELULAR 5G — SIMULADOR DE TOPOLOGÍA</div>
+              <div style={{ fontSize: 11, color: "#64748b", marginTop: 2 }}>OFDMA / CDMA · Backhaul Fiber · Noise & Fading Simulation</div>
+            </div>
+            <div style={{ display: "flex", gap: 18, flexWrap: "wrap" }}>
+              {[
+                { label: "LATENCIA", value: `${Math.round(stats.latency)} ms`, color: stats.latency < 20 ? "#4caf50" : stats.latency < 60 ? "#ff9800" : "#ef4444" },
+                { label: "THROUGHPUT", value: `${Math.round(stats.throughput)} Mbps`, color: "#4a90d9" },
+                { label: "SNR", value: `${snrDb} dB`, color: snrDb > 20 ? "#4caf50" : snrDb > 10 ? "#ff9800" : "#ef4444" },
+                { label: "PKT PERDIDOS", value: dropped, color: "#ef4444" },
+                { label: "DISPOSITIVOS", value: activeDevices, color: "#9c27b0" },
+              ].map(s => (
+                <div key={s.label} style={{ textAlign: "center" }}>
+                  <div style={{ fontSize: 10, color: "#64748b" }}>{s.label}</div>
+                  <div style={{ fontSize: 15, fontWeight: "bold", color: s.color }}>{s.value}</div>
+                </div>
+              ))}
+            </div>
+          </div>
+
+          <div style={{ display: "flex", flex: 1, minHeight: 0 }}>
+            {/* CANVAS */}
+            <div style={{ flex: 1, position: "relative", overflow: "hidden" }}>
+              <svg style={{ position: "absolute", inset: 0, width: "100%", height: "100%", opacity: .12 }}>
+                <defs><pattern id="g" width="40" height="40" patternUnits="userSpaceOnUse">
+                  <path d="M40 0L0 0 0 40" fill="none" stroke="#1e3a5f" strokeWidth=".5" />
+                </pattern></defs>
+                <rect width="100%" height="100%" fill="url(#g)" />
+              </svg>
+              {noiseLevel > 0.25 && (
+                <div style={{
+                  position: "absolute", inset: 0, zIndex: 0, pointerEvents: "none",
+                  background: "radial-gradient(ellipse at center,transparent 35%,#ef444409 100%)",
+                  opacity: cyclicPrefix ? noiseLevel * 0.25 : noiseLevel * 0.75, transition: "opacity 0.5s", mixBlendMode: "screen"
+                }} />
+              )}
+
+              <svg width="100%" height="580" style={{ position: "relative", zIndex: 1 }}>
+                <defs>
+                  <filter id="nf" x="-20%" y="-20%" width="140%" height="140%">
+                    <feTurbulence type="fractalNoise" baseFrequency={noiseLevel * 0.7} numOctaves="3" seed={pathTick} />
+                    <feDisplacementMap in="SourceGraphic" scale={cyclicPrefix ? noiseLevel * 5 : noiseLevel * 22} xChannelSelector="R" yChannelSelector="G" />
+                  </filter>
+                </defs>
+
+                {/* Links — solo activos si su dispositivo está en activeDeviceIds */}
+                {LINKS.map((link, i) => {
+                  const fn = getNodePos(link.from), tn = getNodePos(link.to);
+                  if (!fn || !tn) return null;
+                  const color = VLAN_COLORS[link.label] || "#4a90d9";
+
+                  // Determinar si este link debe mostrarse
+                  const deviceInactive = link.device && !activeDeviceIds.includes(link.device);
+                  const vlanHidden = (link.label === "VLAN10" && !vlan10) || (link.label === "VLAN20" && !vlan20);
+                  const hidden = deviceInactive || vlanHidden;
+
+                  const wireless = !link.robust && !hidden;
+                  const noisy = wireless && noiseLevel > 0.05;
+                  const pathD = noisyPath(fn.x, fn.y, tn.x, tn.y, noisy ? noiseLevel : 0, i, pathTick);
+
+                  return (
+                    <g key={i}>
+                      <path d={pathD} fill="none"
+                        stroke={hidden ? "#0f1820" : noisy && !cyclicPrefix ? "#ef4444" : color}
+                        strokeWidth={link.label === "Fibra 10Gbps" ? 3 : 2}
+                        strokeDasharray={link.label.startsWith("VLAN") ? "6 4" : "none"}
+                        opacity={hidden ? 0.08 : noisy && !cyclicPrefix ? 0.7 : 0.5}
+                        style={{ transition: "stroke 0.4s,opacity 0.5s" }} />
+                      {noisy && !cyclicPrefix && noiseLevel > 0.4 && (
+                        <path d={pathD} fill="none" stroke="#ef444433" strokeWidth={7} opacity={0.3} />
+                      )}
+                      {!hidden && (
+                        <text x={(fn.x + tn.x) / 2 + 6} y={(fn.y + tn.y) / 2}
+                          fill={noisy && !cyclicPrefix ? "#ef4444" : color} fontSize="9" opacity=".75">{link.label}</text>
+                      )}
+                    </g>
+                  );
+                })}
+
+                {/* Packets */}
+                {packets.map(p => (
+                  <Packet key={p.id} from={p.from} to={p.to} color={p.color} progress={p.progress}
+                    dropped={p.dropped} noiseLevel={p.robust ? 0 : noiseLevel} cyclicPrefix={cyclicPrefix} />
+                ))}
+
+                {/* Nodes — dispositivos inactivos se ven apagados */}
+                {NODES.map(node => {
+                  const c = NODE_COLORS[node.type];
+                  const sel = selectedNode === node.id;
+                  const isDevice = DEVICE_IDS.includes(node.id);
+                  const inactive = isDevice && !activeDeviceIds.includes(node.id);
+                  const noisy = node.type === "tower" && noiseLevel > 0.3 && !cyclicPrefix;
+                  return (
+                    <g key={node.id} transform={`translate(${node.x},${node.y})`}
+                      style={{ cursor: "pointer", opacity: inactive ? 0.2 : 1, transition: "opacity 0.5s" }}
+                      onClick={() => !inactive && setSelectedNode(node.id === selectedNode ? null : node.id)}
+                      filter={noisy && noiseLevel > 0.6 && !inactive ? "url(#nf)" : "none"}>
+                      {sel && !inactive && <circle r={36} fill={c.glow} opacity={.4} />}
+                      {noisy && !inactive && (
+                        <circle r={34} fill="none" stroke="#ef4444" strokeWidth={1.5}
+                          opacity={noiseLevel * 0.6} strokeDasharray="4 3">
+                          <animateTransform attributeName="transform" type="rotate" values="0;360" dur="2.5s" repeatCount="indefinite" />
+                        </circle>
+                      )}
+                      <circle r={28}
+                        fill={inactive ? "#0a0f18" : noisy ? "#1e0a0a" : c.bg}
+                        stroke={inactive ? "#1a2030" : noisy ? "#ef4444" : c.border}
+                        strokeWidth={sel && !inactive ? 2.5 : 1.5} opacity={.96}
+                        style={{ transition: "fill 0.5s,stroke 0.4s" }} />
+                      <text textAnchor="middle" dominantBaseline="middle" fontSize="18" y={-2}
+                        style={{ filter: inactive ? "grayscale(1) opacity(0.3)" : "none" }}>{node.icon}</text>
+                      <text textAnchor="middle" y={42} fontSize="9"
+                        fill={inactive ? "#1e2a3a" : noisy ? "#ef4444" : c.border}
+                        style={{ transition: "fill 0.4s" }}>
+                        {node.label.split("\n").map((line, i) => (
+                          <tspan key={i} x="0" dy={i === 0 ? 0 : 12}>{line}</tspan>
+                        ))}
+                      </text>
+                    </g>
+                  );
+                })}
+              </svg>
+            </div>
+
+            {/* RIGHT PANEL */}
+            <div style={{ width: 300, background: "#080d18", borderLeft: "1px solid #1e3a5f", display: "flex", flexDirection: "column", overflowY: "auto" }}>
+
+              {/* General controls */}
+              <div style={{ padding: 16, borderBottom: "1px solid #1e2a3a" }}>
+                <div style={{ fontSize: 11, color: "#4a90d9", marginBottom: 12, letterSpacing: 1 }}>⚙ CONTROL DE RED</div>
+
+                {/* Devices slider */}
+                <div style={{ marginBottom: 14 }}>
+                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 6 }}>
+                    <span style={{ fontSize: 10, color: "#64748b" }}>DISPOSITIVOS ACTIVOS</span>
+                    <span style={{
+                      fontSize: 13, fontWeight: "bold", color: "#9c27b0",
+                      background: "#9c27b022", padding: "1px 8px", borderRadius: 4, border: "1px solid #9c27b044"
+                    }}>
+                      {activeDevices} / 7
+                    </span>
+                  </div>
+                  <input className="devices" type="range" min={1} max={7} value={activeDevices}
+                    onChange={e => setActiveDevices(+e.target.value)} />
+                  {/* mini device indicators */}
+                  <div style={{ display: "flex", gap: 4, marginTop: 8, justifyContent: "center" }}>
+                    {DEVICE_IDS.map((id, i) => {
+                      const node = NODES.find(n => n.id === id);
+                      const on = i < activeDevices;
+                      return (
+                        <div key={id} title={node?.label.replace("\n", " ")} style={{
+                          width: 22, height: 22, borderRadius: 4,
+                          background: on ? "#9c27b033" : "#0a0f1a",
+                          border: `1px solid ${on ? "#9c27b0" : "#1e2a3a"}`,
+                          display: "flex", alignItems: "center", justifyContent: "center",
+                          fontSize: 11, transition: "all 0.3s",
+                          filter: on ? "none" : "grayscale(1) opacity(0.3)",
+                        }}>{node?.icon}</div>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+                  <SmallBtn label="VLAN 10 — Streaming / 4K" active={vlan10} toggle={() => setVlan10(v => !v)} color="#ff6b35" />
+                  <SmallBtn label="VLAN 20 — IoT / Sensores" active={vlan20} toggle={() => setVlan20(v => !v)} color="#00d4aa" />
+                </div>
+              </div>
+
+              {/* OFDMA */}
+              <div style={{ padding: 16, borderBottom: "1px solid #1e2a3a" }}>
+                <BigBtn
+                  label="GRID OFDMA"
+                  sublabel="Visualizar Resource Blocks (subportadoras × slots)"
+                  active={showOFDMA} toggle={() => setShowOFDMA(v => !v)}
+                  color="#9c27b0" icon="📊" animClass="pulse-purple"
+                />
+                {showOFDMA && (
+                  <div style={{ marginTop: 12 }}>
+                    <OFDMAGrid noiseLevel={noiseLevel} cyclicPrefix={cyclicPrefix} />
+                  </div>
+                )}
+              </div>
+
+              {/* Noise */}
+              <div style={{ padding: 16, borderBottom: "1px solid #1e2a3a", background: noiseLevel > 0.5 ? "#110808" : "transparent", transition: "background 0.6s" }}>
+                <div style={{ fontSize: 11, color: "#ef4444", marginBottom: 12, letterSpacing: 1 }}>📶 SIMULACIÓN DE RUIDO</div>
+                <div style={{ marginBottom: 14 }}>
+                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 6 }}>
+                    <span style={{ fontSize: 10, color: "#64748b" }}>NIVEL DE INTERFERENCIA</span>
+                    <span style={{
+                      fontSize: 11, fontWeight: "bold", color: noiseColor,
+                      background: `${noiseColor}22`, padding: "2px 8px", borderRadius: 4, border: `1px solid ${noiseColor}44`
+                    }}>
+                      {noiseLabel}
+                    </span>
+                  </div>
+                  <input className="noise" type="range" min={0} max={100} value={Math.round(noiseLevel * 100)}
+                    onChange={e => setNoiseLevel(+e.target.value / 100)} />
+                  <div style={{ display: "flex", justifyContent: "space-between", fontSize: 9, color: "#334155", marginTop: 3 }}>
+                    <span>Sin ruido</span><span>Ruido extremo</span>
+                  </div>
+                </div>
+
+                <BigBtn
+                  label="PREFIJO CÍCLICO (CP)"
+                  sublabel={noiseLevel < 0.09 ? "↑ Sube el ruido primero para ver el efecto" : "Protección contra ISI y multipath fading"}
+                  active={cyclicPrefix} toggle={() => setCyclicPrefix(v => !v)}
+                  color="#4caf50" icon="🛡️" animClass="pulse-green"
+                />
+
+                {noiseLevel > 0.08 && (
+                  <div style={{
+                    marginTop: 10, padding: 10, borderRadius: 8,
+                    background: cyclicPrefix ? "#051a0a" : "#1a0505",
+                    border: `1px solid ${cyclicPrefix ? "#4caf5066" : "#ef444466"}`,
+                    fontSize: 10, lineHeight: 1.8, transition: "all 0.4s"
+                  }}>
+                    <div style={{ fontWeight: "bold", color: cyclicPrefix ? "#4caf50" : "#ef4444", marginBottom: 4, fontSize: 11 }}>
+                      {cyclicPrefix ? "✅ CP ACTIVO" : "❌ CP INACTIVO"}
+                    </div>
+                    <div style={{ color: cyclicPrefix ? "#86efac" : "#fca5a5" }}>
+                      {cyclicPrefix
+                        ? "El Prefijo Cíclico absorbe la interferencia ISI y el multipath fading. La señal se recupera."
+                        : "Sin CP: la ISI degrada la señal. Paquetes perdidos por multipath fading."}
+                    </div>
+                  </div>
+                )}
+
+                <SNRWave noiseLevel={noiseLevel} cyclicPrefix={cyclicPrefix} />
+
+                <button onClick={() => setDropped(0)} style={{
+                  marginTop: 10, background: "#0a0f1a", border: "1px solid #1e2a3a",
+                  borderRadius: 6, padding: "7px 10px", color: "#64748b", fontSize: 10, cursor: "pointer", width: "100%",
+                }}>↺ Resetear paquetes perdidos</button>
+              </div>
+
+              {/* Node detail */}
+              {selNode ? (
+                <div style={{ padding: 16, borderBottom: "1px solid #1e2a3a" }}>
+                  <div style={{ fontSize: 11, color: "#4a90d9", marginBottom: 10, letterSpacing: 1 }}>◉ NODO SELECCIONADO</div>
+                  <div style={{ background: "#0a1628", borderRadius: 8, padding: 12, border: `1px solid ${NODE_COLORS[selNode.type].border}44` }}>
+                    <div style={{ fontSize: 22, marginBottom: 6 }}>{selNode.icon}</div>
+                    <div style={{ color: NODE_COLORS[selNode.type].border, fontWeight: "bold", fontSize: 12, marginBottom: 10 }}>
+                      {selNode.label.replace("\n", " — ")}
+                    </div>
+                    <div style={{ fontSize: 10, color: "#94a3b8", lineHeight: 1.9 }}>
+                      {(NODE_INFO[selNode.type] || []).map((line, i) => (
+                        <div key={i}>▸ {line}</div>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+              ) : (
+                <div style={{ padding: 16, fontSize: 10, color: "#2a3a4a", fontStyle: "italic" }}>
+                  Haz clic en un nodo activo para ver su configuración...
+                </div>
+              )}
+
+              {/* Legend */}
+              <div style={{ padding: 16 }}>
+                <div style={{ fontSize: 11, color: "#4a90d9", marginBottom: 10, letterSpacing: 1 }}>◈ LEYENDA</div>
+                {Object.entries(VLAN_COLORS).map(([label, color]) => (
+                  <div key={label} style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 10, color: "#94a3b8", marginBottom: 6 }}>
+                    <div style={{ width: 24, height: 2, background: color, borderRadius: 1, flexShrink: 0 }} />{label}
+                  </div>
+                ))}
+                <div style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 10, color: "#94a3b8", marginTop: 2 }}>
+                  <div style={{ width: 24, height: 2, background: "#ef4444", borderRadius: 1, flexShrink: 0 }} />
+                  Enlace con interferencia
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      );
+    }
+
+    const root = ReactDOM.createRoot(document.getElementById("root"));
+    root.render(<App />);
+  </script>
+</body>
+
+</html>
